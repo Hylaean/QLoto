@@ -1,0 +1,10 @@
+[project]
+name = "qloto"
+version = "0.1.0"
+description = "Terminal lottery grid generator backed by public quantum randomness services."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv]
+package = false

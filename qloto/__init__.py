@@ -1,0 +1,2 @@
+"""QLoto package."""
+
