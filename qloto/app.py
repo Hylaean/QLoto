@@ -3,6 +3,7 @@ from __future__ import annotations
 import curses
 import locale
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from .games import GAMES, Game
@@ -47,17 +48,24 @@ class AppState:
 
 def _init_colors() -> None:
     curses.start_color()
-    black = curses.COLOR_BLACK
-    curses.init_pair(CP_DEFAULT, curses.COLOR_WHITE, black)
-    curses.init_pair(CP_TITLE, curses.COLOR_CYAN, black)
-    curses.init_pair(CP_LABEL, curses.COLOR_MAGENTA, black)
-    curses.init_pair(CP_VALUE, curses.COLOR_WHITE, black)
-    curses.init_pair(CP_PROVIDER, curses.COLOR_GREEN, black)
-    curses.init_pair(CP_NUMBER, curses.COLOR_YELLOW, black)
-    curses.init_pair(CP_ERROR, curses.COLOR_RED, black)
-    curses.init_pair(CP_BORDER, curses.COLOR_BLUE, black)
-    curses.init_pair(CP_HINT, curses.COLOR_CYAN, black)
-    curses.init_pair(CP_SUBTLE, curses.COLOR_WHITE, black)
+    # Prefer the terminal's actual default background. On dark themes this is
+    # usually true black; forcing COLOR_BLACK tends to pick up palette slot 0,
+    # which many themes (e.g. Solarized Dark) render as a washed-out grey.
+    try:
+        curses.use_default_colors()
+        bg = -1
+    except curses.error:
+        bg = curses.COLOR_BLACK
+    curses.init_pair(CP_DEFAULT, curses.COLOR_WHITE, bg)
+    curses.init_pair(CP_TITLE, curses.COLOR_CYAN, bg)
+    curses.init_pair(CP_LABEL, curses.COLOR_MAGENTA, bg)
+    curses.init_pair(CP_VALUE, curses.COLOR_WHITE, bg)
+    curses.init_pair(CP_PROVIDER, curses.COLOR_GREEN, bg)
+    curses.init_pair(CP_NUMBER, curses.COLOR_YELLOW, bg)
+    curses.init_pair(CP_ERROR, curses.COLOR_RED, bg)
+    curses.init_pair(CP_BORDER, curses.COLOR_BLUE, bg)
+    curses.init_pair(CP_HINT, curses.COLOR_CYAN, bg)
+    curses.init_pair(CP_SUBTLE, curses.COLOR_WHITE, bg)
 
 
 def _safe_addstr(stdscr: curses.window, y: int, x: int, text: str, attr: int = 0) -> None:
@@ -234,7 +242,7 @@ def _render(stdscr: curses.window, state: AppState, height: int, width: int) -> 
     )
     _safe_addstr(stdscr, status_row, 3, status_msg[: max(0, width - 6)], status_attr)
 
-    controls = "↑/↓ game    +/− grids/provider    g generate    q quit"
+    controls = "↑/↓ game    ←/→ grids/provider    ↵/g generate    q quit"
     _safe_addstr(
         stdscr, hint_row, 3, controls[: max(0, width - 6)], curses.color_pair(CP_HINT) | curses.A_DIM
     )
@@ -245,22 +253,24 @@ def _generate(state: AppState) -> None:
     outputs: list[ProviderOutput] = []
     any_success = False
     any_failure = False
-    for provider in PROVIDERS:
-        try:
-            result = provider.fetch()
-            grids = generate_grids(state.game, result, state.grids_per_provider)
-            outputs.append(
-                ProviderOutput(title=provider.title, result=result, grids=grids)
-            )
-            any_success = True
-        except ProviderError as exc:
-            outputs.append(ProviderOutput(title=provider.title, error=str(exc)))
-            any_failure = True
-        except Exception as exc:  # pragma: no cover - defensive UI guardrail
-            outputs.append(
-                ProviderOutput(title=provider.title, error=f"Unexpected: {exc}")
-            )
-            any_failure = True
+    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
+        futures = [(p, pool.submit(p.fetch)) for p in PROVIDERS]
+        for provider, future in futures:
+            try:
+                result = future.result()
+                grids = generate_grids(state.game, result, state.grids_per_provider)
+                outputs.append(
+                    ProviderOutput(title=provider.title, result=result, grids=grids)
+                )
+                any_success = True
+            except ProviderError as exc:
+                outputs.append(ProviderOutput(title=provider.title, error=str(exc)))
+                any_failure = True
+            except Exception as exc:  # pragma: no cover - defensive UI guardrail
+                outputs.append(
+                    ProviderOutput(title=provider.title, error=f"Unexpected: {exc}")
+                )
+                any_failure = True
     state.outputs = outputs
     if any_success and not any_failure:
         per = "" if state.grids_per_provider == 1 else f" ({state.grids_per_provider} per provider)"
@@ -278,11 +288,11 @@ def _handle_key(state: AppState, key: int) -> bool:
         state.game_index = (state.game_index - 1) % len(GAMES)
     elif key == curses.KEY_DOWN:
         state.game_index = (state.game_index + 1) % len(GAMES)
-    elif key in (ord("+"), ord("=")):
+    elif key in (curses.KEY_RIGHT, ord("+"), ord("=")):
         state.grids_per_provider = min(12, state.grids_per_provider + 1)
-    elif key in (ord("-"), ord("_")):
+    elif key in (curses.KEY_LEFT, ord("-"), ord("_")):
         state.grids_per_provider = max(1, state.grids_per_provider - 1)
-    elif key in (ord("g"), ord("G"), ord("r"), ord("R")):
+    elif key in (ord("g"), ord("G"), ord("r"), ord("R"), curses.KEY_ENTER, 10, 13):
         _generate(state)
     return True
 

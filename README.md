@@ -40,9 +40,9 @@ standard library.
 ## Controls
 
 - `↑` / `↓` — switch game
-- `+` / `−` — change grids-per-provider (default: 1)
-- `g` — generate a fresh grid from **every** provider
-- `r` — refresh (alias for `g`)
+- `←` / `→` (or `−` / `+`) — change grids-per-provider (default: 1)
+- `Enter` (or `g`) — generate a fresh grid from **every** provider in parallel
+- `r` — refresh (alias for generate)
 - `q` — quit
 
 ## Included Games
