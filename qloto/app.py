@@ -24,6 +24,9 @@ CP_BORDER = 8
 CP_HINT = 9
 CP_SUBTLE = 10
 
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPINNER_MS = 80
+
 
 @dataclass
 class ProviderOutput:
@@ -31,6 +34,10 @@ class ProviderOutput:
     result: ProviderResult | None = None
     grids: list[GeneratedGrid] = field(default_factory=list)
     error: str | None = None
+
+    @property
+    def pending(self) -> bool:
+        return self.result is None and self.error is None
 
 
 @dataclass
@@ -40,6 +47,7 @@ class AppState:
     status: str = "Press g to generate one grid from each provider."
     outputs: list[ProviderOutput] = field(default_factory=list)
     error: str | None = None
+    spinner: str = ""
 
     @property
     def game(self) -> Game:
@@ -198,9 +206,14 @@ def _render(stdscr: curses.window, state: AppState, height: int, width: int) -> 
                 stdscr, row, 5, output.title, curses.color_pair(CP_PROVIDER) | curses.A_BOLD
             )
             if output.result:
+                meta = f"— {output.result.detail}"
+            elif output.pending:
+                meta = f"— {state.spinner} fetching…"
+            else:
+                meta = ""
+            if meta:
                 meta_col = 5 + len(output.title) + 2
                 meta_max = max(0, width - meta_col - 3)
-                meta = f"— {output.result.detail}"
                 if meta_max > 0:
                     _safe_addstr(
                         stdscr,
@@ -248,40 +261,60 @@ def _render(stdscr: curses.window, state: AppState, height: int, width: int) -> 
     )
 
 
-def _generate(state: AppState) -> None:
+def _frame(stdscr: curses.window, state: AppState) -> None:
+    curses.update_lines_cols()
+    stdscr.erase()
+    height, width = stdscr.getmaxyx()
+    if height < 22 or width < 76:
+        _safe_addstr(
+            stdscr,
+            0,
+            0,
+            "Terminal too small. Please resize to at least 76x22.",
+            curses.color_pair(CP_ERROR),
+        )
+    else:
+        _render(stdscr, state, height, width)
+    stdscr.refresh()
+
+
+def _generate(stdscr: curses.window, state: AppState) -> None:
     state.error = None
-    outputs: list[ProviderOutput] = []
-    any_success = False
-    any_failure = False
-    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
-        futures = [(p, pool.submit(p.fetch)) for p in PROVIDERS]
-        for provider, future in futures:
-            try:
-                result = future.result()
-                grids = generate_grids(state.game, result, state.grids_per_provider)
-                outputs.append(
-                    ProviderOutput(title=provider.title, result=result, grids=grids)
-                )
-                any_success = True
-            except ProviderError as exc:
-                outputs.append(ProviderOutput(title=provider.title, error=str(exc)))
-                any_failure = True
-            except Exception as exc:  # pragma: no cover - defensive UI guardrail
-                outputs.append(
-                    ProviderOutput(title=provider.title, error=f"Unexpected: {exc}")
-                )
-                any_failure = True
-    state.outputs = outputs
-    if any_success and not any_failure:
+    state.outputs = [ProviderOutput(title=p.title) for p in PROVIDERS]
+    state.status = "Pulling fresh randomness from every provider in parallel…"
+    pool = ThreadPoolExecutor(max_workers=len(PROVIDERS))
+    futures = {pool.submit(p.fetch): out for p, out in zip(PROVIDERS, state.outputs)}
+    frame = 0
+    stdscr.timeout(SPINNER_MS)  # getch doubles as the frame sleep; keys are dropped
+    try:
+        while futures:
+            for future in [f for f in futures if f.done()]:
+                out = futures.pop(future)
+                try:
+                    out.result = future.result()
+                    out.grids = generate_grids(state.game, out.result, state.grids_per_provider)
+                except ProviderError as exc:
+                    out.error = str(exc)
+                except Exception as exc:  # pragma: no cover - defensive UI guardrail
+                    out.error = f"Unexpected: {exc}"
+            state.spinner = SPINNER[frame % len(SPINNER)]
+            frame += 1
+            _frame(stdscr, state)
+            stdscr.getch()
+    finally:
+        stdscr.timeout(-1)
+        pool.shutdown(wait=False)
+    failed = sum(1 for o in state.outputs if o.error)
+    if failed == 0:
         per = "" if state.grids_per_provider == 1 else f" ({state.grids_per_provider} per provider)"
         state.status = f"Generated {state.game.title} grids from every provider{per}."
-    elif any_success:
+    elif failed < len(state.outputs):
         state.status = "Generated grids — some providers failed (see above)."
     else:
         state.status = "All providers failed — check your connection."
 
 
-def _handle_key(state: AppState, key: int) -> bool:
+def _handle_key(stdscr: curses.window, state: AppState, key: int) -> bool:
     if key in (ord("q"), ord("Q")):
         return False
     if key == curses.KEY_UP:
@@ -293,7 +326,7 @@ def _handle_key(state: AppState, key: int) -> bool:
     elif key in (curses.KEY_LEFT, ord("-"), ord("_")):
         state.grids_per_provider = max(1, state.grids_per_provider - 1)
     elif key in (ord("g"), ord("G"), ord("r"), ord("R"), curses.KEY_ENTER, 10, 13):
-        _generate(state)
+        _generate(stdscr, state)
     return True
 
 
@@ -310,30 +343,11 @@ def _main(stdscr: curses.window) -> None:
     state = AppState()
 
     while True:
-        curses.update_lines_cols()
-        stdscr.erase()
-        height, width = stdscr.getmaxyx()
-        if height < 22 or width < 76:
-            _safe_addstr(
-                stdscr,
-                0,
-                0,
-                "Terminal too small. Please resize to at least 76x22.",
-                curses.color_pair(CP_ERROR),
-            )
-            stdscr.refresh()
-            key = stdscr.getch()
-            if key in (ord("q"), ord("Q")):
-                break
-            continue
-
-        _render(stdscr, state, height, width)
-        stdscr.refresh()
-
+        _frame(stdscr, state)
         key = stdscr.getch()
         if key == curses.KEY_RESIZE:
             continue
-        if not _handle_key(state, key):
+        if not _handle_key(stdscr, state, key):
             break
 
 

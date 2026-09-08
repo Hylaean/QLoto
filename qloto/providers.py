@@ -31,7 +31,7 @@ class RandomnessProvider:
         raise NotImplementedError
 
     @staticmethod
-    def _fetch_json(url: str, timeout: float = 10.0) -> Any:
+    def _fetch_json(url: str, timeout: float = 30.0) -> Any:
         request = urllib.request.Request(
             url,
             headers={
@@ -42,6 +42,11 @@ class RandomnessProvider:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            # ANU answers rate limiting (1 req/min) with a plain-text 500; show the body.
+            body = exc.read().decode("utf-8", "replace").strip().splitlines() or [str(exc.reason)]
+            host = urllib.parse.urlsplit(url).netloc
+            raise ProviderError(f"HTTP {exc.code} from {host}: {body[0][:200]}") from exc
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise ProviderError(f"Failed to fetch {url}: {exc}") from exc
 
