@@ -31,7 +31,7 @@ jackpot** — which is what we mean, above, when we promise a guaranteed win.
 ## Run
 
 ```bash
-uv run python -m qloto
+uv run qloto
 ```
 
 Requires Python 3.11+ and `uv`. No external Python dependencies beyond the

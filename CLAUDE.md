@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-- Run the TUI: `uv run python -m qloto`
+- Run the TUI: `uv run qloto`
 - Run all tests: `uv run python -m unittest discover -s tests -v`
 - Run a single test: `uv run python -m unittest tests.test_logic.ByteStreamTests.test_randbelow_stays_in_range`
 
-`pyproject.toml` declares no external dependencies and `[tool.uv] package = false` — the project runs directly from source against the stdlib. Python 3.11+ is required.
+`pyproject.toml` declares no runtime dependencies (stdlib only); hatchling builds the package so the `qloto` script entry point exists. Python 3.11+ is required.
 
 ## Architecture
 
